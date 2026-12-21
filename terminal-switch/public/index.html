@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TERMINAL SWITCH</title>
+<style>
+  @font-face {
+    font-family: "IBM MDA";
+    src: url("assets/Mx437_IBM_MDA.ttf") format("truetype");
+    font-display: block;
+  }
+  :root {
+    --phosphor: #cfccc0;        /* off-white, almost grey */
+    --phosphor-dim: #8d8a80;
+    --glow: rgba(215, 210, 195, .55);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: #2e2d29; }
+  html, body { height: 100%; overflow: hidden; }
+  .stage { background: #1a1917; }
+  body { overflow: hidden; }
+  body {
+    display: grid; place-items: center;
+    font-family: "IBM MDA", "Courier New", monospace;
+    color: var(--phosphor);
+    -webkit-font-smoothing: none;
+  }
+
+  /* square stage that matches the CRT picture */
+  .stage {
+    position: relative;
+    width: min(100vw, 100vh);
+    aspect-ratio: 1 / 1;
+    font-size: calc(min(100vw, 100vh) * 0.028);
+  }
+
+  /* the glass: text lives here, clipped to the tube shape */
+  .screen {
+    position: absolute;
+    left: 3.5%; right: 3.5%; top: 12.5%; bottom: 15.5%;
+    border-radius: 6% / 8%;
+    overflow: hidden;
+    background: #11110f;
+    animation: flicker 6s infinite steps(1);
+  }
+  .text {
+    position: absolute; inset: 7% 8%;
+    text-shadow: 0 0 .15em var(--glow), 0 0 .6em rgba(200,195,180,.25);
+    line-height: 1.35;
+    white-space: pre;
+  }
+
+  /* burn-in: ghost of text that sat on screen for years */
+  .burn {
+    position: absolute; inset: 7% 8%;
+    color: var(--phosphor);
+    opacity: .07; filter: blur(1.2px);
+    line-height: 1.35; white-space: pre;
+    pointer-events: none;
+  }
+
+  /* scan lines + slow rolling band */
+  .scan {
+    position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom, rgba(0,0,0,0) 0, rgba(0,0,0,0) 2px,
+      rgba(0,0,0,.38) 3px, rgba(0,0,0,.38) 4px);
+  }
+  .roll {
+    position: absolute; left: 0; right: 0; height: 18%;
+    background: linear-gradient(to bottom, transparent, rgba(220,215,200,.05), transparent);
+    animation: roll 7s linear infinite; pointer-events: none;
+  }
+  @keyframes roll { from { top: -20%; } to { top: 110%; } }
+  @keyframes flicker {
+    0% { opacity: 1; } 47% { opacity: .96; } 48% { opacity: 1; }
+    83% { opacity: .98; } 84% { opacity: 1; }
+  }
+
+  /* the CRT picture laid on top; "screen" blend keeps the text visible */
+  .overlay {
+    position: absolute; inset: 0;
+    background: url("assets/crt.jpg") center / cover no-repeat;
+    mix-blend-mode: screen;
+    opacity: .85;
+    pointer-events: none;
+  }
+
+  .dim { color: var(--phosphor-dim); }
+  .switch {
+    display: inline-flex; gap: 2.5em; margin: .6em 0 .4em 2em;
+    font-size: 2em;
+  }
+  .opt {
+    background: none; border: 0; font: inherit; color: var(--phosphor-dim);
+    cursor: pointer; padding: .05em .4em; text-shadow: inherit;
+  }
+  .opt.on {
+    background: var(--phosphor); color: #11110f;
+    box-shadow: 0 0 .5em var(--glow);
+    text-shadow: none;
+  }
+  .opt:focus-visible { outline: 2px dashed var(--phosphor); outline-offset: 4px; }
+  .cursor { animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+</style>
+</head>
+<body>
+  <main class="stage">
+    <div class="screen">
+      <div class="burn" aria-hidden="true">IBM PERSONAL COMPUTER          SYSTEM READY
+
+
+    OPEN              CLOSE
+
+
+
+A&gt;_</div>
+      <div class="text"><span class="dim">IBM PERSONAL COMPUTER</span>          <span class="dim">SL-LINK v0.1</span>
+<span class="dim">----------------------------------------------</span>
+
+&gt; REMOTE SWITCH: PRIM CONTROL
+<div class="switch" role="radiogroup" aria-label="Switch"><button class="opt" data-state="open" role="radio">OPEN</button><button class="opt" data-state="close" role="radio">CLOSE</button></div>
+&gt; STATUS: <span id="status">CONNECTING...</span>
+&gt; PRIM:   <span id="prim">----</span>
+
+<span class="dim">[&larr;/&rarr;] SELECT   [ENTER] TOGGLE</span>
+A&gt;<span class="cursor">_</span></div>
+      <div class="roll"></div>
+      <div class="scan"></div>
+    </div>
+    <div class="overlay"></div>
+  </main>
+
+<script>
+  const API = "/api/state";
+  const buttons = [...document.querySelectorAll(".opt")];
+  const statusEl = document.getElementById("status");
+  const primEl = document.getElementById("prim");
+  let current = null;
+  let busy = false;
+
+  function show(state) {
+    current = state;
+    buttons.forEach(b => {
+      const on = b.dataset.state === state;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-checked", on);
+    });
+    primEl.textContent = state === "open" ? "GREEN" : "RED";
+  }
+
+  async function load() {
+    try {
+      const r = await fetch(API, { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      const s = (await r.text()).trim();
+      if (!busy) { show(s); statusEl.textContent = "ONLINE"; }
+    } catch (e) {
+      statusEl.textContent = "NO CARRIER";
+    }
+  }
+
+  async function set(state) {
+    if (busy || state === current) return;
+    busy = true;
+    const prev = current;
+    show(state);
+    statusEl.textContent = "TRANSMITTING...";
+    try {
+      const r = await fetch(API, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ state })
+      });
+      if (!r.ok) throw new Error(r.status);
+      statusEl.textContent = "SENT " + state.toUpperCase() + " OK";
+    } catch (e) {
+      show(prev);
+      statusEl.textContent = "ERROR " + e.message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  buttons.forEach(b => b.addEventListener("click", () => set(b.dataset.state)));
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft") set("open");
+    else if (e.key === "ArrowRight") set("close");
+    else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      set(current === "open" ? "close" : "open");
+    }
+  });
+
+  load();
+  setInterval(load, 5000);   // stay in sync if someone else flips it
+</script>
+</body>
+</html>
