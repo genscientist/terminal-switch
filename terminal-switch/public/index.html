@@ -104,26 +104,37 @@
   .opt:focus-visible { outline: 2px dashed var(--phosphor); outline-offset: 4px; }
   .cursor { animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
+  .head { display: flex; justify-content: space-between; align-items: center; }
+  .logo-wrap { filter: drop-shadow(0 0 .12em var(--glow)) drop-shadow(0 0 .5em rgba(200,195,180,.25)); }
+  .logo {
+    display: block; width: 7.6em; height: 2.4em; background: var(--phosphor);
+    -webkit-mask: url("assets/superbrain-logo.png") left center / contain no-repeat;
+            mask: url("assets/superbrain-logo.png") left center / contain no-repeat;
+  }
+  .brand { letter-spacing: .15em; }
+  .opt:disabled { cursor: wait; }
+  .locked .opt:not(.on) { opacity: .45; }
 </style>
 </head>
 <body>
   <main class="stage">
     <div class="screen">
-      <div class="burn" aria-hidden="true">IBM PERSONAL COMPUTER          SYSTEM READY
+      <div class="burn" aria-hidden="true">
 
 
+SYSTEM READY
     OPEN              CLOSE
 
 
 
 A&gt;_</div>
-      <div class="text"><span class="dim">IBM PERSONAL COMPUTER</span>          <span class="dim">SL-LINK v0.1</span>
-<span class="dim">----------------------------------------------</span>
+      <div class="text"><div class="head"><span class="logo-wrap"><span class="logo" role="img" aria-label="Superbrain logo"></span></span><span class="brand">SUPERBRAIN 0.1</span></div><span class="dim">----------------------------------------------</span>
 
 &gt; REMOTE SWITCH: PRIM CONTROL
 <div class="switch" role="radiogroup" aria-label="Switch"><button class="opt" data-state="open" role="radio">OPEN</button><button class="opt" data-state="close" role="radio">CLOSE</button></div>
 &gt; STATUS: <span id="status">CONNECTING...</span>
 &gt; PRIM:   <span id="prim">----</span>
+&gt; LINE:   <span id="line">READY</span>
 
 <span class="dim">[&larr;/&rarr;] SELECT   [ENTER] TOGGLE</span>
 A&gt;<span class="cursor">_</span></div>
@@ -135,11 +146,17 @@ A&gt;<span class="cursor">_</span></div>
 
 <script>
   const API = "/api/state";
+  const switchEl = document.querySelector(".switch");
   const buttons = [...document.querySelectorAll(".opt")];
   const statusEl = document.getElementById("status");
   const primEl = document.getElementById("prim");
+  const lineEl = document.getElementById("line");
   let current = null;
-  let busy = false;
+  let busy = false;          // a request is on its way
+  let cooldownUntil = 0;     // no switching before this time (server enforces it too)
+  let cooldownMs = 3000;
+  let timer = null;
+  let holdStatusUntil = 0;   // keep a SENT message on screen for a moment
 
   function show(state) {
     current = state;
@@ -151,20 +168,53 @@ A&gt;<span class="cursor">_</span></div>
     primEl.textContent = state === "open" ? "GREEN" : "RED";
   }
 
+  function locked() { return busy || Date.now() < cooldownUntil; }
+
+  function refreshLock() {
+    const isLocked = locked();
+    buttons.forEach(b => b.disabled = isLocked);
+    switchEl.classList.toggle("locked", isLocked);
+  }
+
+  // Cooldown readout: > LINE:   [███░░░] WAIT 2s
+  function startCooldown(ms) {
+    cooldownUntil = Date.now() + ms;
+    clearInterval(timer);
+    const tick = () => {
+      const left = cooldownUntil - Date.now();
+      if (left <= 0) {
+        clearInterval(timer);
+        lineEl.textContent = "READY";
+        refreshLock();
+        return;
+      }
+      const total = 10, full = Math.round(total * (1 - left / cooldownMs));
+      lineEl.textContent = "[" + "█".repeat(full) + "░".repeat(total - full) + "] WAIT " + Math.ceil(left / 1000) + "s";
+      refreshLock();
+    };
+    tick();
+    timer = setInterval(tick, 100);
+  }
+
   async function load() {
+    if (busy) return;
     try {
-      const r = await fetch(API, { cache: "no-store" });
+      const r = await fetch(API + "?json=1", { cache: "no-store" });
       if (!r.ok) throw new Error(r.status);
-      const s = (await r.text()).trim();
-      if (!busy) { show(s); statusEl.textContent = "ONLINE"; }
+      const d = await r.json();
+      if (busy) return;
+      cooldownMs = d.cooldownMs || cooldownMs;
+      show(d.state);
+      if (Date.now() > holdStatusUntil) statusEl.textContent = "ONLINE · " + d.prims + (d.prims === 1 ? " PRIM LINKED" : " PRIMS LINKED");
+      if (d.retryInMs > 0 && Date.now() >= cooldownUntil) startCooldown(d.retryInMs);
     } catch (e) {
       statusEl.textContent = "NO CARRIER";
     }
   }
 
   async function set(state) {
-    if (busy || state === current) return;
-    busy = true;
+    if (locked() || state === current) return;
+    busy = true; refreshLock();
     const prev = current;
     show(state);
     statusEl.textContent = "TRANSMITTING...";
@@ -174,11 +224,45 @@ A&gt;<span class="cursor">_</span></div>
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ state })
       });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 429) {          // someone else just switched it
+        show(d.state || prev);
+        statusEl.textContent = "LINE BUSY";
+        busy = false;
+        startCooldown(d.retryInMs || cooldownMs);
+        return;
+      }
       if (!r.ok) throw new Error(r.status);
-      statusEl.textContent = "SENT " + state.toUpperCase() + " OK";
+      statusEl.textContent = d.total
+        ? "SENT " + state.toUpperCase() + " · " + d.pushed + "/" + d.total + " PRIM ACK"
+        : "SENT " + state.toUpperCase() + " · NO PRIM LINKED";
+      holdStatusUntil = Date.now() + 6000;
+      busy = false;
+      if (d.cooldownMs) { cooldownMs = d.cooldownMs; startCooldown(d.cooldownMs); }
     } catch (e) {
       show(prev);
       statusEl.textContent = "ERROR " + e.message;
+    } finally {
+      busy = false;
+      refreshLock();
+    }
+  }
+
+  buttons.forEach(b => b.addEventListener("click", () => set(b.dataset.state)));
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft") set("open");
+    else if (e.key === "ArrowRight") set("close");
+    else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      set(current === "open" ? "close" : "open");
+    }
+  });
+
+  load();
+  setInterval(load, 5000);   // stay in sync if someone else flips it
+</script>
+</body>
+textContent = "ERROR " + e.message;
     } finally {
       busy = false;
     }
